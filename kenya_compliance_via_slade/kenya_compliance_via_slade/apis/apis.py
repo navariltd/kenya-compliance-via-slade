@@ -98,26 +98,23 @@ def bulk_submit_sales_invoices(
         "docstatus": 1,
         "sent_to_etims": 0,
         "is_return": 0,
+        "prevent_etims_submission": 0,
+        "is_opening": "No",
+        "etr_invoice_number": ["is", "not set"],
+        "status": ["!=", "Credit Note Issued"],
     }
 
     if docs_list:
         provided_names = json.loads(docs_list)
+        if not provided_names:
+            return "No invoices to process."
+        filters["name"] = ["in", provided_names]
 
-        valid_invoices = frappe.get_all(
-            "Sales Invoice",
-            filters=filters,
-            fields=["name", "company"],
-        )
-
-        invoices_to_process = [
-            inv for inv in valid_invoices if inv["name"] in provided_names
-        ]
-    else:
-        invoices_to_process = frappe.get_all(
-            "Sales Invoice",
-            filters=filters,
-            fields=["name", "company"],
-        )
+    invoices_to_process = frappe.get_all(
+        "Sales Invoice",
+        filters=filters,
+        fields=["name", "company"],
+    )
 
     if not invoices_to_process:
         return "No invoices to process."
