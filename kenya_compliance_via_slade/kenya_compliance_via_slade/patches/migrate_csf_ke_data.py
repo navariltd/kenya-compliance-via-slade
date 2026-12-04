@@ -2,6 +2,7 @@ import frappe
 from frappe.utils import add_years, today
 
 from ..utils import build_verification_url
+from .restore_company_setup_mapping_settings import restore_company_setup_mappings
 
 
 def execute():
@@ -48,6 +49,9 @@ def update_migration_progress(percent, description):
 def run_heavy_migrations(from_date):
     try:
         update_migration_progress(1, "Populating Master Child Table Mapping Records...")
+
+        update_migration_progress(10, "Restoring Company eTims Setup Mappings...")
+        restore_company_setup_mappings()
 
         update_migration_progress(20, "Re-mapping Master Target ID Configurations...")
         reconcile_master_id_mappings()
