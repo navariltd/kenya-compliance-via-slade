@@ -41,6 +41,7 @@ from .doctype.doctype_names_mapping import (
 from .logger import etims_logger
 
 LEGACY_AUTH_PROVIDER = "Legacy"
+WALKIN_CUSTOMER_FIELD = "custom_is_walkin"
 
 
 def is_valid_kra_pin(pin: str) -> bool:
@@ -424,6 +425,25 @@ def get_kes_conversion_rate(currency, company_currency, posting_date=None):
     )
 
 
+def is_walkin_customer(customer: str | None) -> bool:
+    """Return True if the Customer is flagged as walk-in.
+
+    The ``custom_is_walkin`` field is not owned by this app (it is added by
+    klik_pos), so check that it exists on Customer before reading it.
+    """
+    if not customer:
+        return False
+
+    if not frappe.get_meta("Customer").has_field(WALKIN_CUSTOMER_FIELD):
+        return False
+
+    return bool(
+        frappe.utils.cint(
+            frappe.db.get_value("Customer", customer, WALKIN_CUSTOMER_FIELD)
+        )
+    )
+
+
 def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     currency = invoice.currency
     company_currency = frappe.get_value("Company", invoice.company, "default_currency")
@@ -450,13 +470,23 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     date_str = f"{invoice.posting_date} {invoice.posting_time or '00:00:00'}"
     fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in date_str else "%Y-%m-%d %H:%M:%S"
     formatted_date = datetime.strptime(date_str, fmt).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    is_walkin = is_walkin_customer(invoice.customer)
+    if is_walkin:
+        customer_pin = invoice.tax_id or None
+    else:
+        customer_pin = (
+            invoice.tax_id
+            or frappe.get_value("Customer", invoice.customer, "tax_id")
+            or None
+        )
+
     payload = {
         "document_name": invoice.name,
         "reference_number": reference_number,
         "sales_type": "credit",
-        "customer_pin": invoice.tax_id
-        or frappe.get_value("Customer", invoice.customer, "tax_id")
-        or None,
+        "is_walkin_customer": is_walkin,
+        "customer_pin": customer_pin,
         "partner_name": frappe.get_value("Customer", invoice.customer, "customer_name")
         or None,
         "invoice_date": formatted_date,
