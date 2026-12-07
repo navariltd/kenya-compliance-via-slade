@@ -22,7 +22,7 @@ from collections import defaultdict
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_months, cint, flt, getdate, now_datetime
+from frappe.utils import add_months, cint, flt, getdate
 
 from ...apis.process_request import process_request
 from ...doctype.doctype_names_mapping import SETTINGS_DOCTYPE_NAME
@@ -45,6 +45,8 @@ MODE_SIGN_ONLY = "sign_only"
 
 STATUS_PENDING = "Pending Review"
 STATUS_APPROVED = "Approved"
+
+APPROVAL_COMMENT_PREFIX = "eTIMS effect reviewed and approved by"
 
 ACTIVE_JOB_STATUSES = ("Pending", "Processing", "Retrying")
 AMOUNT_TOLERANCE = 0.01
@@ -448,7 +450,6 @@ def credit_note_create_only_on_success(
 
     updates = {
         "etims_credit_note_created": 1,
-        "etims_credit_note_id": credit_note.get("id"),
         "etims_credit_note_snapshot": json.dumps(credit_note, default=str) if credit_note else None,
         "etims_review_error": None,
     }
@@ -472,7 +473,8 @@ def credit_note_sign_on_success(
         response.get("sales_invoice_id")
         or response.get("credit_note_id")
         or credit_note.get("id")
-        or doc.get("etims_credit_note_id")
+        # sign_only responses carry no id: use the one saved by create_only.
+        or _as_dict(doc.get("etims_credit_note_snapshot")).get("id")
     )
 
     updates = {
@@ -528,7 +530,6 @@ def credit_note_submission_on_error(
         updates.update(
             {
                 "etims_credit_note_created": 0,
-                "etims_credit_note_id": None,
                 "etims_credit_note_snapshot": None,
             }
         )
@@ -540,7 +541,7 @@ def credit_note_submission_on_error(
     }.get(mode, _("submitting"))
     message = _("eTIMS rejected {0} Credit Note {1}: {2}").format(action, doc.name, detail)
     _add_comment(doc, message)
-    _notify_users(doc, message, [doc.get("etims_reviewed_by"), doc.owner])
+    _notify_users(doc, message, [_get_approver(doc), doc.owner])
     _refresh_form(doc)
 
 
@@ -576,6 +577,21 @@ def notify_review_required(doc: Document, stage: str) -> None:
     _add_comment(doc, message, dedupe=True)
     _notify_users(doc, message, [doc.owner])
     _refresh_form(doc)
+
+
+def _get_approver(doc: Document) -> str | None:
+    """User who approved the credit note, from the approval timeline comment."""
+    return frappe.db.get_value(
+        "Comment",
+        {
+            "reference_doctype": doc.doctype,
+            "reference_name": doc.name,
+            "comment_type": "Info",
+            "content": ["like", f"{APPROVAL_COMMENT_PREFIX}%"],
+        },
+        "owner",
+        order_by="creation desc",
+    )
 
 
 def _add_comment(doc: Document, text: str, dedupe: bool = False) -> None:
@@ -795,15 +811,10 @@ def confirm_credit_note_submission(name: str) -> dict:
         )
 
     doc.db_set(
-        {
-            "etims_review_status": STATUS_APPROVED,
-            "etims_reviewed_by": frappe.session.user,
-            "etims_reviewed_on": now_datetime(),
-            "etims_review_error": None,
-        },
+        {"etims_review_status": STATUS_APPROVED, "etims_review_error": None},
         update_modified=False,
     )
-    _add_comment(doc, _("eTIMS effect reviewed and approved by {0}.").format(frappe.session.user))
+    _add_comment(doc, f"{APPROVAL_COMMENT_PREFIX} {frappe.session.user}.")
 
     result = generic_invoices_on_submit_override(doc, doc.doctype)
     if not result:
