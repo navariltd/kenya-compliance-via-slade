@@ -56,7 +56,13 @@ frappe.ui.form.on(parentDoctype, {
     );
 
     if (frm.doc.docstatus !== 0) {
-      addCustomButtons(frm, activeSetting, summaryData, settingsDoc);
+      addCustomButtons(
+        frm,
+        activeSetting,
+        summaryData,
+        settingsDoc,
+        eligibilityData,
+      );
     }
 
     if (
@@ -72,6 +78,8 @@ frappe.ui.form.on(parentDoctype, {
         () => frm.scroll_to_field("etims_summary"),
       );
     }
+
+    showCreditNoteReviewAlert(frm, eligibilityData);
 
     if (
       summaryData?.hasSignificantMismatch &&
@@ -724,10 +732,30 @@ function renderErrorBlock(htmlField) {
   `);
 }
 
-function addCustomButtons(frm, activeSetting, summaryData, settingsDoc) {
+function addCustomButtons(
+  frm,
+  activeSetting,
+  summaryData,
+  settingsDoc,
+  eligibilityData,
+) {
   if (frm.doc.docstatus === 0 || frm.doc.prevent_etims_submission) return;
 
-  if (!frm.doc.sent_to_etims) {
+  if (frm.doc.is_return && eligibilityData?.credit_note_blocked) return;
+
+  const cnReview = frm.doc.is_return ? eligibilityData?.credit_note_review : null;
+  const needsCreditNotePreview =
+    !frm.doc.sent_to_etims &&
+    cnReview &&
+    (cnReview.required || cnReview.created || cnReview.status);
+
+  if (needsCreditNotePreview) {
+    frm.add_custom_button(
+      __("Preview eTIMS Effect"),
+      () => showCreditNotePreview(frm),
+      __("eTims Actions"),
+    );
+  } else if (!frm.doc.sent_to_etims) {
     frm.add_custom_button(
       __("Send Invoice"),
       function () {
@@ -1112,7 +1140,7 @@ function showSettingsModalAndExecute(title, settings, getCallArgs) {
       args: args,
       freeze: true,
       freeze_message: "Processing...",
-      callback: () => frappe.msgprint(__(success_msg)),
+      callback: (r) => showEtimsActionResult(r?.message, success_msg),
       error: (err) => {
         console.error(err);
         frappe.msgprint(__("An error occurred during the request."));
@@ -1145,7 +1173,7 @@ function showSettingsModalAndExecute(title, settings, getCallArgs) {
         args: args,
         freeze: true,
         freeze_message: "Processing...",
-        callback: () => frappe.msgprint(__(success_msg)),
+        callback: (r) => showEtimsActionResult(r?.message, success_msg),
         error: (err) => {
           console.error(err);
           frappe.msgprint(__("An error occurred during the request."));
@@ -1265,6 +1293,273 @@ function showEtimsAlert(frm, type, title, message, onClose) {
   });
 
   return alertDiv;
+}
+
+const CREDIT_NOTE_METHOD_PATH =
+  "kenya_compliance_via_slade.kenya_compliance_via_slade.overrides.server.credit_note";
+
+const CREDIT_NOTE_MODE_LABELS = {
+  create_and_sign: __("Create and sign on eTIMS"),
+  sign_only: __("Sign the credit note already created on eTIMS"),
+};
+
+function showEtimsActionResult(result, fallbackMsg) {
+  if (result && typeof result === "object" && result.message) {
+    const indicator =
+      {
+        blocked: "red",
+        review_required: "orange",
+        in_progress: "blue",
+        queued: "green",
+        signed: "green",
+      }[result.status] || "blue";
+    frappe.msgprint({
+      title: __("eTIMS"),
+      message: frappe.utils.escape_html(result.message),
+      indicator,
+    });
+    return;
+  }
+  frappe.msgprint(__(fallbackMsg));
+}
+
+function showCreditNoteReviewAlert(frm, eligibilityData) {
+  if (!frm.doc.is_return || frm.doc.sent_to_etims || frm.doc.docstatus !== 1)
+    return;
+  if (eligibilityData?.credit_note_blocked) return;
+
+  const review = eligibilityData?.credit_note_review;
+  if (!review) return;
+
+  let type, title, message;
+  if (review.error) {
+    type = "danger";
+    title = __("eTIMS Credit Note Error");
+    message = frappe.utils.escape_html(review.error);
+  } else if (review.created) {
+    type = "warning";
+    title = __("Pending eTIMS Review");
+    message = __(
+      "This credit note has been created on eTIMS but is not signed. Click to preview the eTIMS effect and confirm signing.",
+    );
+  } else if (review.required && review.status !== "Approved") {
+    type = "warning";
+    title = __("eTIMS Review Required");
+    message = __(
+      "This credit note must be previewed and confirmed before it is signed on eTIMS. Click to preview the eTIMS effect.",
+    );
+  } else {
+    return;
+  }
+
+  const alertDiv = showEtimsAlert(frm, type, title, message, null);
+  alertDiv.css("cursor", "pointer").on("click", (e) => {
+    if ($(e.target).closest(".etims-alert-close").length) return;
+    showCreditNotePreview(frm);
+  });
+}
+
+async function showCreditNotePreview(frm) {
+  const { message: p } = await frappe.call({
+    method: `${CREDIT_NOTE_METHOD_PATH}.get_credit_note_preview`,
+    args: { name: frm.doc.name },
+    freeze: true,
+    freeze_message: __("Building eTIMS preview..."),
+  });
+  if (!p) return;
+
+  const canConfirm = p.eligible && !p.sent_to_etims && !p.in_progress;
+
+  const dialog = new frappe.ui.Dialog({
+    title: __("Preview eTIMS Effect: {0}", [p.name]),
+    size: "extra-large",
+    fields: [
+      { fieldtype: "HTML", fieldname: "preview_html" },
+      {
+        fieldtype: "Check",
+        fieldname: "reviewed",
+        label: __(
+          "I have reviewed the eTIMS effect of this credit note and want to submit it to eTIMS",
+        ),
+        hidden: !canConfirm,
+        onchange: () => {
+          dialog
+            .get_primary_btn()
+            .prop("disabled", !dialog.get_value("reviewed"));
+        },
+      },
+    ],
+    primary_action_label: canConfirm
+      ? __("Confirm & Submit to eTIMS")
+      : __("Close"),
+    primary_action: async (values) => {
+      if (!canConfirm) {
+        dialog.hide();
+        return;
+      }
+      if (!values.reviewed) {
+        frappe.msgprint(__("Please confirm that you have reviewed the eTIMS effect."));
+        return;
+      }
+      dialog.get_primary_btn().prop("disabled", true);
+      try {
+        const r = await frappe.call({
+          method: `${CREDIT_NOTE_METHOD_PATH}.confirm_credit_note_submission`,
+          args: { name: frm.doc.name },
+          freeze: true,
+          freeze_message: __("Submitting to eTIMS..."),
+        });
+        dialog.hide();
+        showEtimsActionResult(r.message, __("Credit note submission queued"));
+        frm.reload_doc();
+      } catch (e) {
+        dialog.get_primary_btn().prop("disabled", false);
+      }
+    },
+  });
+
+  dialog.fields_dict.preview_html.$wrapper.html(buildCreditNotePreviewHtml(p));
+  dialog.show();
+  if (canConfirm) dialog.get_primary_btn().prop("disabled", true);
+}
+
+function buildCreditNotePreviewHtml(p) {
+  const esc = (v) => frappe.utils.escape_html(v == null ? "" : String(v));
+  const fmt = (v) => format_currency(v || 0, "KES");
+  const qty = (v) => format_number(v || 0, null, 2);
+
+  const fromEtims = !!p.etims;
+  const data = fromEtims ? p.etims : p.expected;
+
+  const banners = [];
+  if (!p.eligible) {
+    banners.push(
+      `<div class="etims-top-alert etims-top-alert-danger" style="margin:0 0 12px;"><div><div class="etims-alert-title etims-alert-title-danger">${__("Not eligible for eTIMS")}</div><div class="etims-alert-message">${(p.errors || []).map(esc).join("<br>")}</div></div></div>`,
+    );
+  }
+  if (p.error) {
+    banners.push(
+      `<div class="etims-top-alert etims-top-alert-danger" style="margin:0 0 12px;"><div><div class="etims-alert-title etims-alert-title-danger">${__("Last eTIMS error")}</div><div class="etims-alert-message">${esc(p.error)}</div></div></div>`,
+    );
+  }
+  if (p.in_progress) {
+    banners.push(
+      `<div class="etims-top-alert etims-top-alert-info" style="margin:0 0 12px;"><div><div class="etims-alert-title etims-alert-title-info">${__("Processing")}</div><div class="etims-alert-message">${__("This credit note is currently being processed on eTIMS. Check again shortly.")}</div></div></div>`,
+    );
+  }
+  if (p.etims_mismatch) {
+    banners.push(
+      `<div class="etims-top-alert etims-top-alert-warning" style="margin:0 0 12px;"><div><div class="etims-alert-title etims-alert-title-warning">${__("Amounts differ")}</div><div class="etims-alert-message">${__("The credit note created on eTIMS ({0}) differs from the ERPNext credit note ({1}) by more than 1%.", [fmt(p.etims.totals.gross), fmt(p.expected.totals.gross)])}</div></div></div>`,
+    );
+  }
+
+  const ordinal = p.return_index === 1 ? __("1st return") : __("2nd return");
+  const kind = p.is_full_return
+    ? p.return_index === 1
+      ? __("Full return")
+      : __("Return of remaining balance")
+    : __("Partial return");
+
+  const statusPill = p.sent_to_etims
+    ? `<span class="etims-pill etims-pill-success">${ETIMS_ICONS.check} ${__("Signed")}</span>`
+    : p.created_on_etims
+      ? `<span class="etims-pill etims-pill-warn">${ETIMS_ICONS.warn} ${__("Created on eTIMS, not signed")}</span>`
+      : `<span class="etims-pill etims-pill-neutral">${__("Not sent to eTIMS")}</span>`;
+
+  const infoRow = (label, value) =>
+    `<div class="etims-compare-row"><span class="etims-compare-label">${label}</span><span style="font-weight:600;text-align:right;">${value}</span></div>`;
+
+  const header = `
+    <div class="etims-hero theme-credit">
+      <div>
+        <div class="etims-hero-title">${esc(p.name)} &rarr; ${esc(p.original.name)}</div>
+        <div class="etims-hero-sub">${esc(p.customer_name || p.customer)} &middot; ${esc(p.posting_date)}</div>
+      </div>
+      ${statusPill}
+    </div>
+    <div class="etims-stats-grid-2x2">
+      <div class="etims-stat-card"><div class="etims-stat-header">${__("Original Invoice")}</div><div class="etims-stat-body">
+        ${infoRow(__("Invoice"), esc(p.original.name))}
+        ${infoRow(__("eTIMS Reference"), esc(p.invoice_reference))}
+        ${infoRow(__("Posting Date"), esc(p.original.posting_date))}
+        ${infoRow(__("Credit Note Deadline"), esc(p.original.deadline))}
+      </div></div>
+      <div class="etims-stat-card"><div class="etims-stat-header">${__("This Credit Note")}</div><div class="etims-stat-body">
+        ${infoRow(__("Type"), `${ordinal} &middot; ${kind}`)}
+        ${infoRow(__("Remaining before / after"), `${fmt(p.remaining_before)} / ${fmt(p.remaining_after)}`)}
+        ${infoRow(__("Credit Note Reference"), esc(p.credit_note_reference))}
+        ${infoRow(__("Refund Reason"), esc(p.refund_reason))}
+        ${p.next_mode ? infoRow(__("On confirm"), esc(CREDIT_NOTE_MODE_LABELS[p.next_mode] || p.next_mode)) : ""}
+      </div></div>
+    </div>`;
+
+  const sourceNote = fromEtims
+    ? __("As created on eTIMS{0}. Signing will report exactly these lines to KRA.", [
+        p.etims.document_number ? ` (${esc(p.etims.document_number)})` : "",
+      ])
+    : {
+        etims_original: __(
+          "Full return: the lines of the original eTIMS invoice will be credited.",
+        ),
+        erpnext_fallback: __(
+          "Full return: the original eTIMS lines are not available locally, so the credit note lines are shown. eTIMS will credit the original invoice lines.",
+        ),
+        erpnext: __("Expected lines, as they will be sent to eTIMS."),
+      }[data.source] || "";
+
+  const lineRows = (data.lines || [])
+    .map(
+      (l, i) => `
+      <tr class="${i % 2 ? "row-odd" : "row-even"}">
+        <td>${esc(l.item_name || l.item_code)}</td>
+        <td class="r">${qty(l.quantity)}</td>
+        <td class="r">${fmt(l.unit_price)}</td>
+        <td class="c">${esc(l.tax_code)}</td>
+        <td class="r">${fmt(l.tax_amount)}</td>
+        <td class="r bold">${fmt(l.line_total)}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const linesTable = `
+    <div class="etims-card" style="margin-top:16px;">
+      <div class="etims-card-header"><span class="etims-card-header-title">${fromEtims ? __("eTIMS Credit Note Lines") : __("Expected eTIMS Lines")}</span></div>
+      <div class="etims-card-body" style="padding-bottom:0;"><p style="margin:0 0 8px;font-size:12px;color:var(--text-muted);">${sourceNote}</p></div>
+      <div class="etims-table-wrap"><table class="etims-table">
+        <thead><tr><th>${__("Item")}</th><th class="r">${__("Qty")}</th><th class="r">${__("Unit Price (incl. tax)")}</th><th class="c">${__("Tax Code")}</th><th class="r">${__("Tax")}</th><th class="r">${__("Line Total")}</th></tr></thead>
+        <tbody>${lineRows || `<tr><td colspan="6" class="muted">${__("No lines")}</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+
+  const taxTable =
+    fromEtims && (p.etims.tax_table || []).length
+      ? `
+    <div class="etims-card" style="margin-top:16px;">
+      <div class="etims-card-header"><span class="etims-card-header-title">${__("eTIMS Tax Summary")}</span></div>
+      <div class="etims-table-wrap"><table class="etims-table">
+        <thead><tr><th>${__("Code")}</th><th>${__("Description")}</th><th class="r">${__("Rate")}</th><th class="r">${__("Taxable Amount")}</th><th class="r">${__("Tax")}</th></tr></thead>
+        <tbody>${p.etims.tax_table
+          .map(
+            (t) =>
+              `<tr><td>${esc(t.code)}</td><td>${esc(t.description)}</td><td class="r">${format_number(t.rate, null, 2)}%</td><td class="r">${fmt(t.taxable_amount)}</td><td class="r">${fmt(t.tax_amount)}</td></tr>`,
+          )
+          .join("")}</tbody>
+      </table></div>
+    </div>`
+      : "";
+
+  const totals = `
+    <div class="etims-stat-card" style="margin-top:16px;">
+      <div class="etims-stat-header">${__("Totals (KES)")}</div>
+      <div class="etims-stat-body">
+        ${infoRow(__("Net (excl. tax)"), fmt(data.totals.net))}
+        ${infoRow(__("VAT"), fmt(data.totals.vat))}
+        ${infoRow(__("Gross credited"), `<span style="font-size:15px;">${fmt(data.totals.gross)}</span>`)}
+        ${fromEtims ? infoRow(__("ERPNext expected gross"), fmt(p.expected.totals.gross)) : ""}
+      </div>
+    </div>`;
+
+  return `${SHARED_ETIMS_STYLES}<div class="etims-root">${banners.join("")}${header}${linesTable}${taxTable}${totals}</div>`;
 }
 
 const SHARED_ETIMS_STYLES = `

@@ -1999,6 +1999,26 @@ def get_invoice_reference_number(invoice: Document) -> str:
     return reference_number
 
 
+def get_return_rate_fields(invoice: Document) -> tuple[str, str, float]:
+    """Resolve (rate_field, tax_field, KES conversion rate) for an invoice's lines."""
+    currency = invoice.currency
+    company_currency = frappe.get_value("Company", invoice.company, "default_currency")
+
+    if currency == "KES":
+        return "net_rate", "etims_tax_amount", 1
+    if company_currency == "KES":
+        return "base_net_rate", "etims_base_tax_amount", 1
+
+    convertion_rate, used_rate = get_kes_conversion_rate(
+        currency=currency,
+        company_currency=company_currency,
+        posting_date=invoice.posting_date,
+    )
+    if used_rate != "net":
+        return "base_net_rate", "etims_base_tax_amount", convertion_rate
+    return "net_rate", "etims_tax_amount", convertion_rate
+
+
 def build_return_invoice_payload(
     invoice: Document, kra_invoice_data: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -2015,26 +2035,7 @@ def build_return_invoice_payload(
     Returns:
         dict: The payload to submit to eTims for a return invoice.
     """
-    currency = invoice.currency
-    company_currency = frappe.get_value("Company", invoice.company, "default_currency")
-    convertion_rate = 1
-    rate_field, tax_field = "net_rate", "etims_tax_amount"
-
-    if currency == "KES":
-        rate_field = "net_rate"
-        tax_field = "etims_tax_amount"
-    elif company_currency == "KES":
-        rate_field = "base_net_rate"
-        tax_field = "etims_base_tax_amount"
-    else:
-        convertion_rate, used_rate = get_kes_conversion_rate(
-            currency=currency,
-            company_currency=company_currency,
-            posting_date=invoice.posting_date,
-        )
-        if used_rate != "net":
-            rate_field = "base_net_rate"
-            tax_field = "etims_base_tax_amount"
+    rate_field, tax_field, convertion_rate = get_return_rate_fields(invoice)
 
     original_invoice = frappe.get_doc("Sales Invoice", invoice.return_against)
     original_invoice_total = abs(
@@ -2522,21 +2523,31 @@ def analyze_etims_eligibility(invoice_name):
                 f"Failed to validate item {item.item_code} in eTIMS: {str(e)}"
             )
 
-    if doc.is_return and doc.return_against:
-        try:
-            return_invoice = frappe.get_doc(
-                "Sales Invoice",
-                doc.return_against,
-            )
+    credit_note_blocked = False
+    credit_note_review = None
 
-            if not return_invoice.sent_to_etims:
-                errors.append(
-                    f"Return Against Invoice {doc.return_against} was not Sent to eTims to eTIMS."
-                )
+    if doc.is_return:
+        from .overrides.server.credit_note import (
+            credit_note_requires_review,
+            get_credit_note_eligibility,
+        )
+
+        try:
+            cn_eligibility = get_credit_note_eligibility(doc)
+            errors.extend(cn_eligibility["errors"])
+            credit_note_blocked = not cn_eligibility["eligible"]
         except Exception as e:
+            credit_note_blocked = True
             errors.append(
                 f"Failed to validate return against invoice {doc.return_against}: {str(e)}"
             )
+
+        credit_note_review = {
+            "required": credit_note_requires_review(doc, settings_doc),
+            "status": doc.get("etims_review_status") or None,
+            "created": bool(doc.get("etims_credit_note_created")),
+            "error": doc.get("etims_review_error") or None,
+        }
 
     last_error = None
 
@@ -2548,6 +2559,8 @@ def analyze_etims_eligibility(invoice_name):
         "errors": errors,
         "warnings": warnings,
         "last_error": last_error,
+        "credit_note_blocked": credit_note_blocked,
+        "credit_note_review": credit_note_review,
     }
 
 
