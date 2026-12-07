@@ -3,7 +3,6 @@ from typing import Literal
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_months, flt, getdate
 
 from ...apis.api_builder import EndpointsBuilder
 from ...apis.process_request import process_request
@@ -22,13 +21,18 @@ from ...utils import (
     get_settings,
     validate_kra_pin,
 )
+from .credit_note import (
+    block_credit_note,
+    get_credit_note_eligibility,
+    handle_credit_note_submission,
+)
 
 endpoints_builder = EndpointsBuilder()
 
 
 def generic_invoices_on_submit_override(
     doc: Document, invoice_type: Literal["Sales Invoice", "POS Invoice"]
-) -> None:
+) -> dict | None:
     """Defines a function to handle sending of Sales information from relevant invoice documents
 
     Args:
@@ -53,6 +57,11 @@ def generic_invoices_on_submit_override(
         or not settings_doc
     ):
         return
+
+    if doc.is_return:
+        eligibility = get_credit_note_eligibility(doc)
+        if not eligibility["eligible"]:
+            return block_credit_note(doc, eligibility["errors"])
 
     customer_slade_id = get_etims_id("Customer", doc.customer, settings_doc.name)
     if not customer_slade_id:
@@ -94,119 +103,49 @@ def generic_invoices_on_submit_override(
         frappe.db.set_value(doc.doctype, doc.name, updates, update_modified=False)
 
     if doc.is_return:
-        return_invoice = frappe.get_doc(invoice_type, doc.return_against)
-        if not return_invoice.sent_to_etims:
-            frappe.msgprint(
-                f"Return against invoice {doc.return_against} was not Sent to eTims. Cannot process return."
-            )
-            return
+        return handle_credit_note_submission(doc, settings_doc)
 
-        from ...apis.apis import submit_credit_note
+    payload = build_invoice_payload(doc, settings_doc.name)
 
-        slade_id = frappe.db.get_value("Sales Invoice", doc.return_against, "etims_id")
-        request_data = {
-            "document_name": doc.name,
-            "id": slade_id,
-        }
-        frappe.enqueue(
-            process_request,
-            queue="default",
-            is_async=True,
-            request_data=request_data,
-            route_key="SaleSearchReq",
-            handler_function=submit_credit_note,
-            doctype=invoice_type,
-            document_name=doc.name,
-            settings_name=settings_doc.name,
-            company=company_name,
-        )
+    payload["invoice_type"] = invoice_type
 
-    else:
-        payload = build_invoice_payload(doc, settings_doc.name)
-
-        payload["invoice_type"] = invoice_type
-
-        frappe.enqueue(
-            process_request,
-            enqueue_after_commit=True,
-            request_data=payload,
-            route_key="SalesInvoiceSaveReq",
-            handler_function=sales_information_submission_on_success,
-            request_method="POST",
-            doctype=invoice_type,
-            document_name=doc.name,
-            settings_name=settings_doc.name,
-            company=company_name,
-            error_callback=sales_information_submission_on_error,
-        )
+    frappe.enqueue(
+        process_request,
+        enqueue_after_commit=True,
+        request_data=payload,
+        route_key="SalesInvoiceSaveReq",
+        handler_function=sales_information_submission_on_success,
+        request_method="POST",
+        doctype=invoice_type,
+        document_name=doc.name,
+        settings_name=settings_doc.name,
+        company=company_name,
+        error_callback=sales_information_submission_on_error,
+    )
 
 
 def validate(doc: "Document", method: str) -> None:
     if doc.tax_id:
         validate_kra_pin(doc.tax_id)
 
-    if doc.is_return and doc.return_against:
-        original_invoice = frappe.db.get_value(
-            "Sales Invoice",
-            doc.return_against,
-            ["name", "posting_date", "sent_to_etims", "grand_total"],
-            as_dict=True,
-        )
+    if doc.is_return and doc.return_against and not doc.prevent_etims_submission:
+        eligibility = get_credit_note_eligibility(doc)
 
-        if not original_invoice:
+        if not eligibility["original"]:
             frappe.throw(
                 _(
                     "eTIMS Compliance Error: The source Sales Invoice ({0}) could not be found. Credit Notes must reference a valid active invoice record."
                 ).format(doc.return_against)
             )
 
-        if not original_invoice.sent_to_etims:
+        if not eligibility["original_signed"]:
             return
 
-        six_months_cutoff = add_months(original_invoice.posting_date, 6)
-        if getdate(doc.posting_date) > getdate(six_months_cutoff):
+        if eligibility["errors"]:
             frappe.throw(
-                _(
-                    "KRA eTIMS Regulation Violation: Credit Note posting date exceeds the statutory 6-month window allowed for transaction reversals. The original invoice was posted on {0}."
-                ).format(original_invoice.posting_date)
+                "<br>".join(eligibility["errors"]),
+                title=_("KRA eTIMS Credit Note Validation"),
             )
-
-        existing_credit_notes = frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "return_against": doc.return_against,
-                "is_return": 1,
-                "docstatus": ["=", 1],
-                "name": ["!=", doc.name],
-            },
-            fields=["name", "grand_total"],
-        )
-
-        if len(existing_credit_notes) >= 2:
-            frappe.throw(
-                _(
-                    "KRA eTIMS Protocol Limit: Maximum threshold reached. A single Sales Invoice can only be matched against a maximum of 2 sequential Credit Notes."
-                )
-            )
-
-        total_returned_amount = sum(
-            abs(flt(cn.grand_total)) for cn in existing_credit_notes
-        )
-        remaining_balance = (
-            abs(flt(original_invoice.grand_total)) - total_returned_amount
-        )
-        current_cn_amount = abs(flt(doc.grand_total))
-
-        if len(existing_credit_notes) == 1:
-            variance = abs(current_cn_amount - remaining_balance)
-            allowance = remaining_balance * 0.01
-
-            if variance > allowance:
-                frappe.throw(
-                    _(
-                        "KRA eTIMS Validation Error: This is the second Credit Note against this invoice. Current Credit Note grand total is {0}, but it must match the remaining balance of {1} (allowing for a maximum 1% variance). Multiple partial reversals are restricted."
-                    ).format(current_cn_amount, remaining_balance)
-                )
 
 
 def before_submit(doc: Document, method: str) -> None:

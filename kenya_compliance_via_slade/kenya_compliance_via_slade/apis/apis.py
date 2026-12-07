@@ -23,7 +23,6 @@ from ..doctype.doctype_names_mapping import (
 )
 from ..utils import (
     build_bulk_invoice_payload,
-    build_return_invoice_payload,
     chunked,
     get_active_settings,
     get_invoice_reference_number,
@@ -46,7 +45,6 @@ from .remote_response_status_handlers import (
     item_composition_submission_on_success,
     item_search_on_success,
     purchase_search_on_success,
-    sales_information_submission_on_success,
     submit_inventory_on_success,
     update_invoice_info,
     user_details_fetch_on_success,
@@ -1455,20 +1453,22 @@ def submit_credit_note(
     if not scu_data:
         return
 
-    payload = build_return_invoice_payload(doc, data)
-    frappe.enqueue(
-        process_request,
-        queue="default",
-        is_async=True,
-        request_data=payload,
-        route_key="CreditNoteSaveReq",
-        handler_function=sales_information_submission_on_success,
-        request_method="POST",
-        doctype=doctype,
-        document_name=document_name,
-        settings_name=settings_name,
-        company=doc.company,
+    from ..overrides.server.credit_note import (
+        build_credit_note_payload,
+        enqueue_credit_note_save,
+        mark_pending_review,
+        notify_review_required,
+        resolve_credit_note_mode,
     )
+
+    mode = resolve_credit_note_mode(doc, get_settings(settings_name=settings_name))
+    if mode is None:
+        mark_pending_review(doc)
+        notify_review_required(doc, stage="created")
+        return
+
+    payload = build_credit_note_payload(doc, data, mode)
+    enqueue_credit_note_save(doc, payload, mode, settings_name)
 
 
 @frappe.whitelist(allow_guest=True)

@@ -10,6 +10,12 @@ from ...utils import (
     get_kes_conversion_rate,
     get_settings,
 )
+from .credit_note import (
+    credit_note_requires_review,
+    get_credit_note_eligibility,
+    mark_pending_review,
+    notify_review_required,
+)
 from .shared_overrides import generic_invoices_on_submit_override
 
 
@@ -25,15 +31,27 @@ def on_submit(doc: Document, method: str = None) -> None:
         doc.sent_to_etims == 0
         and doc.prevent_etims_submission == 0
         and doc.is_opening == "No"
-        and settings_doc.sales_auto_submission_enabled
     ):
-        try:
-            generic_invoices_on_submit_override(doc, "Sales Invoice")
-        except frappe.ValidationError as e:
-            frappe.log_error(
-                "Sales Invoice Submission Error",
-                f"Error in Sales Invoice submission: {str(e)}",
-            )
+        if settings_doc.sales_auto_submission_enabled:
+            try:
+                generic_invoices_on_submit_override(doc, "Sales Invoice")
+            except frappe.ValidationError as e:
+                frappe.log_error(
+                    "Sales Invoice Submission Error",
+                    f"Error in Sales Invoice submission: {str(e)}",
+                )
+        elif doc.is_return:
+            flag_credit_note_for_review(doc, settings_doc)
+
+
+def flag_credit_note_for_review(doc: Document, settings_doc: dict) -> None:
+    """Auto submission is off: still record that this credit note needs review."""
+    if not credit_note_requires_review(doc, settings_doc):
+        return
+    if not get_credit_note_eligibility(doc)["eligible"]:
+        return
+    mark_pending_review(doc)
+    notify_review_required(doc, stage="manual")
 
 
 def before_cancel(doc: Document, method: str = None) -> None:
@@ -49,11 +67,11 @@ def before_cancel(doc: Document, method: str = None) -> None:
 
 
 @frappe.whitelist()
-def send_invoice_details(name: str) -> None:
+def send_invoice_details(name: str, settings_name: str = None) -> dict | None:
     doc = frappe.get_doc("Sales Invoice", name)
     if doc.is_opening == "Yes":
         return
-    generic_invoices_on_submit_override(doc, "Sales Invoice")
+    return generic_invoices_on_submit_override(doc, "Sales Invoice")
 
 
 @frappe.whitelist()

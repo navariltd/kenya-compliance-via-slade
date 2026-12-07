@@ -43,6 +43,10 @@
   "column_break_ukgx",
   "stock_auto_submission_enabled",
   "stock_information_submission",
+  "credit_note_review_section",
+  "credit_note_review_required",
+  "column_break_cnrv",
+  "credit_note_review_threshold",
   "submission_timeframe_section",
   "sales_information_submission_timeframe",
   "maximum_sales_information_submission_attempts",
@@ -364,6 +368,31 @@
    "label": "Purchase Information Submission Timeframe"
   },
   {
+   "collapsible": 0,
+   "fieldname": "credit_note_review_section",
+   "fieldtype": "Section Break",
+   "label": "Credit Note Review"
+  },
+  {
+   "default": "0",
+   "description": "When enabled, every credit note must be previewed and confirmed before it is signed on eTIMS.",
+   "fieldname": "credit_note_review_required",
+   "fieldtype": "Check",
+   "label": "Require Review for All Credit Notes"
+  },
+  {
+   "fieldname": "column_break_cnrv",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Credit notes with a grand total at or above this amount must be previewed and confirmed before signing. Leave at 0 to disable.",
+   "fieldname": "credit_note_review_threshold",
+   "fieldtype": "Currency",
+   "label": "Credit Note Review Threshold",
+   "non_negative": 1
+  },
+  {
    "description": "Defines the allowed period for entries to be sent to eTIMS, such as invoices and purchases, from the current time. For example, if set to 4 days, entries can only be sent within the last 4 days.",
    "fieldname": "submission_timeframe_section",
    "fieldtype": "Section Break",
@@ -617,7 +646,7 @@
    "link_fieldname": "reference_docname"
   }
  ],
- "modified": "2026-10-05 10:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kenya Compliance Via Slade",
  "name": "Navari KRA eTims Settings",
