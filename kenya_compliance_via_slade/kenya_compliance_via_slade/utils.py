@@ -50,7 +50,6 @@ from .doctype.doctype_names_mapping import (
 from .logger import etims_logger
 
 LEGACY_AUTH_PROVIDER = "Legacy"
-WALKIN_CUSTOMER_FIELD = "custom_is_walkin"
 
 
 def is_valid_kra_pin(pin: str) -> bool:
@@ -434,6 +433,7 @@ def get_kes_conversion_rate(currency, company_currency, posting_date=None):
     )
 
 
+<<<<<<< HEAD
 def is_walkin_customer(customer: str | None) -> bool:
     """Return True if the Customer is flagged as walk-in.
 
@@ -465,6 +465,8 @@ def format_posting_datetime_utc(posting_date, posting_time=None) -> str:
     return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+=======
+>>>>>>> 9c75fa4 (fix: remove walk-in customer check and always flag invoices as walk-in)
 def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     currency = invoice.currency
     company_currency = frappe.get_value("Company", invoice.company, "default_currency")
@@ -492,21 +494,17 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
         invoice.posting_date, invoice.posting_time
     )
 
-    is_walkin = is_walkin_customer(invoice.customer)
-    if is_walkin:
-        customer_pin = invoice.tax_id or None
-    else:
-        customer_pin = (
-            invoice.tax_id
-            or frappe.get_value("Customer", invoice.customer, "tax_id")
-            or None
-        )
+    customer_pin = (
+        invoice.tax_id
+        or frappe.get_value("Customer", invoice.customer, "tax_id")
+        or None
+    )
 
     payload = {
         "document_name": invoice.name,
         "reference_number": reference_number,
         "sales_type": "credit",
-        "is_walkin_customer": is_walkin,
+        "is_walkin_customer": True,
         "customer_pin": customer_pin,
         "partner_name": frappe.get_value("Customer", invoice.customer, "customer_name")
         or None,
