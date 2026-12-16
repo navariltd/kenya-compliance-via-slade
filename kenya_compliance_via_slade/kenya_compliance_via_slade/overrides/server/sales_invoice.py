@@ -270,6 +270,21 @@ def _get_erp_metrics(invoice, company_currency):
 def _get_sequential_etims_data(invoice, references):
     Ledger = DocType("eTIMS Sales Ledger Entry")
 
+    return_names = frappe.get_all(
+        "Sales Invoice",
+        filters={"is_return": 1, "return_against": invoice.name, "docstatus": 1},
+        pluck="name",
+    )
+    invoice_ledgers = frappe.get_all(
+        "eTIMS Sales Ledger Entry",
+        filters={
+            "sales_invoice": invoice.name,
+            "type": "Sales Invoice",
+            "company": invoice.company,
+        },
+        pluck="name",
+    )
+
     query = (
         frappe.qb.from_(Ledger)
         .select(
@@ -295,8 +310,8 @@ def _get_sequential_etims_data(invoice, references):
         )
         .where(Ledger.company == invoice.company)
         .where(
-            (Ledger.sales_invoice == invoice.name)
-            | (Ledger.etims_invoice == invoice.name)
+            (Ledger.sales_invoice.isin([invoice.name, *return_names]))
+            | (Ledger.etims_invoice.isin(invoice_ledgers or [""]))
         )
     )
 

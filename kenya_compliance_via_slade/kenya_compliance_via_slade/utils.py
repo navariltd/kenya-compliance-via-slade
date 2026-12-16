@@ -2384,6 +2384,9 @@ def update_sales_invoice_etims_details(name: str) -> None:
     )
     invoice_names = [sales_invoice.name] + [d.name for d in return_invoices]
 
+    if sales_invoice.is_return and sales_invoice.return_against:
+        invoice_names.append(sales_invoice.return_against)
+
     Ledger = DocType("eTIMS Sales Ledger Entry")
 
     query = (
@@ -2393,6 +2396,7 @@ def update_sales_invoice_etims_details(name: str) -> None:
             Ledger.etims_id,
             Ledger.etims_qr_code_url,
             Ledger.type,
+            Ledger.reference_number,
             Ledger.is_signed,
             Ledger.total_gross_amount,
             Ledger.invoice_date,
@@ -2407,6 +2411,13 @@ def update_sales_invoice_etims_details(name: str) -> None:
 
     ledgers = query.run(as_dict=True)
 
+    if sales_invoice.is_return:
+        ledgers = [l for l in ledgers if l.type == "Credit Note"]
+    else:
+        invoice_ledgers = [l for l in ledgers if l.type == "Sales Invoice"]
+        if invoice_ledgers:
+            ledgers = invoice_ledgers
+
     updates = {
         "etims_qr_code_url": None,
         "etims_id": None,
@@ -2415,6 +2426,7 @@ def update_sales_invoice_etims_details(name: str) -> None:
         "etims_qr_image": None,
     }
 
+    chosen_ledger = None
     if ledgers:
         updates["sent_to_etims"] = 1
 
@@ -2446,18 +2458,12 @@ def update_sales_invoice_etims_details(name: str) -> None:
                         matched_by_amount = entry
                         break
 
-                if matched_by_amount:
-                    chosen_ledger = matched_by_amount
-                else:
-                    signed_cn = [l for l in cn_ledgers if l.is_signed]
-                    if signed_cn:
-                        chosen_ledger = sorted(
-                            signed_cn, key=lambda x: x.creation, reverse=True
-                        )[0]
-                    else:
-                        chosen_ledger = sorted(
-                            cn_ledgers, key=lambda x: x.creation, reverse=True
-                        )[0]
+                matched_by_reference = next(
+                    (l for l in cn_ledgers if l.reference_number == sales_invoice.name),
+                    None,
+                )
+
+                chosen_ledger = matched_by_reference or matched_by_amount
             else:
                 signed_ledgers = [l for l in ledgers if l.is_signed]
                 if signed_ledgers:
@@ -2479,12 +2485,15 @@ def update_sales_invoice_etims_details(name: str) -> None:
                     0
                 ]
 
-        updates.update(
-            {
-                "etims_qr_code_url": chosen_ledger.etims_qr_code_url,
-                "etims_id": chosen_ledger.etims_id,
-            }
-        )
+        if chosen_ledger:
+            updates.update(
+                {
+                    "etims_qr_code_url": chosen_ledger.etims_qr_code_url,
+                    "etims_id": chosen_ledger.etims_id,
+                }
+            )
+        else:
+            updates["sent_to_etims"] = 0
 
     if enable_verification_redirect:
         if not updates["etims_verification_url"]:
@@ -2503,6 +2512,83 @@ def update_sales_invoice_etims_details(name: str) -> None:
             )
 
     sales_invoice.db_set(updates, update_modified=False)
+
+
+def find_return_for_credit_note_ledger(
+    ledger: dict, original: str | None = None
+) -> str | None:
+    """The submitted ERPNext return that a credit note ledger entry belongs to."""
+    filters = {"is_return": 1, "docstatus": 1}
+    if original:
+        filters["return_against"] = original
+
+    if ledger.get("reference_number"):
+        name = frappe.db.get_value(
+            "Sales Invoice", {**filters, "name": ledger.get("reference_number")}
+        )
+        if name:
+            return name
+
+    if ledger.get("etims_id"):
+        return frappe.db.get_value(
+            "Sales Invoice", {**filters, "etims_id": ledger.get("etims_id")}
+        )
+
+    return None
+
+
+def link_credit_note_ledger(ledger_name: str) -> str | None:
+    """Point a credit note ledger's ``sales_invoice`` at its return."""
+    ledger = frappe.db.get_value(
+        "eTIMS Sales Ledger Entry",
+        ledger_name,
+        ["type", "reference_number", "etims_id", "etims_invoice", "sales_invoice"],
+        as_dict=True,
+    )
+    if not ledger:
+        return None
+    if ledger.type != "Credit Note":
+        return ledger.sales_invoice
+
+    original = None
+    if ledger.etims_invoice:
+        original = frappe.db.get_value(
+            "eTIMS Sales Ledger Entry", ledger.etims_invoice, "sales_invoice"
+        )
+
+    target = (
+        find_return_for_credit_note_ledger(ledger, original)
+        or original
+        or ledger.sales_invoice
+    )
+    if target != ledger.sales_invoice:
+        frappe.db.set_value(
+            "eTIMS Sales Ledger Entry",
+            ledger_name,
+            "sales_invoice",
+            target,
+            update_modified=False,
+        )
+    return target
+
+
+def sync_credit_note_ledger(ledger_name: str) -> None:
+    """Refresh the original and its returns from a credit note ledger, then link it."""
+    target = link_credit_note_ledger(ledger_name)
+    if not target:
+        return
+
+    original = frappe.db.get_value("Sales Invoice", target, "return_against") or target
+    update_sales_invoice_etims_details(original)
+
+    for return_invoice in frappe.get_all(
+        "Sales Invoice",
+        filters={"return_against": original, "is_return": 1, "docstatus": 1},
+        pluck="name",
+    ):
+        update_sales_invoice_etims_details(return_invoice)
+
+    link_credit_note_ledger(ledger_name)
 
 
 def generate_and_attach_qr_code(url: str, docname: str, doctype: str) -> str:
