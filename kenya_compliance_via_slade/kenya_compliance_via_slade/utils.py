@@ -433,26 +433,6 @@ def get_kes_conversion_rate(currency, company_currency, posting_date=None):
     )
 
 
-<<<<<<< HEAD
-def is_walkin_customer(customer: str | None) -> bool:
-    """Return True if the Customer is flagged as walk-in.
-
-    The ``custom_is_walkin`` field is not owned by this app (it is added by
-    klik_pos), so check that it exists on Customer before reading it.
-    """
-    if not customer:
-        return False
-
-    if not frappe.get_meta("Customer").has_field(WALKIN_CUSTOMER_FIELD):
-        return False
-
-    return bool(
-        frappe.utils.cint(
-            frappe.db.get_value("Customer", customer, WALKIN_CUSTOMER_FIELD)
-        )
-    )
-
-
 def format_posting_datetime_utc(posting_date, posting_time=None) -> str:
     """ISO-8601 UTC timestamp (``...Z``) for a posting date/time in system time.
 
@@ -465,8 +445,6 @@ def format_posting_datetime_utc(posting_date, posting_time=None) -> str:
     return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-=======
->>>>>>> 9c75fa4 (fix: remove walk-in customer check and always flag invoices as walk-in)
 def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     currency = invoice.currency
     company_currency = frappe.get_value("Company", invoice.company, "default_currency")
