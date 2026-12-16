@@ -6,11 +6,12 @@ import secrets
 import string
 from base64 import b64encode
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
 from io import BytesIO
 from typing import Any, Dict, List, Union
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import frappe
@@ -21,7 +22,15 @@ from frappe import _
 from frappe.integrations.utils import create_request_log
 from frappe.model.document import Document
 from frappe.query_builder import DocType
-from frappe.utils import add_to_date, flt, get_datetime, now_datetime
+from frappe.utils import (
+    add_to_date,
+    flt,
+    get_datetime,
+    get_system_timezone,
+    get_time,
+    getdate,
+    now_datetime,
+)
 
 from .doctype.doctype_names_mapping import (
     COUNTRIES_DOCTYPE_NAME,
@@ -447,9 +456,9 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
             tax_field = "etims_base_tax_amount"
 
     reference_number = get_invoice_reference_number(invoice)
-    date_str = f"{invoice.posting_date} {invoice.posting_time or '00:00:00'}"
-    fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in date_str else "%Y-%m-%d %H:%M:%S"
-    formatted_date = datetime.strptime(date_str, fmt).strftime("%Y-%m-%dT%H:%M:%SZ")
+    formatted_date = format_posting_datetime_utc(
+        invoice.posting_date, invoice.posting_time
+    )
 
     customer_pin = (
         invoice.tax_id
