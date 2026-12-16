@@ -63,52 +63,69 @@ frappe.listview_settings[doctypeName].onload = async function (listview) {
     );
   });
 
-  listview.page.add_action_item(__("Generate Credit Notes"), () => {
-    const selected_docs = listview
-      .get_checked_items()
-      .filter((d) => d.type === "Sales Invoice");
+  const $generateCreditNotes = listview.page.add_action_item(
+    __("Generate Credit Notes"),
+    () => {
+      const selected_docs = listview
+        .get_checked_items()
+        .filter((d) => d.type === "Sales Invoice");
 
-    if (selected_docs.length === 0) {
-      frappe.msgprint(
+      if (selected_docs.length === 0) {
+        frappe.msgprint(
+          __(
+            "Please select at least one 'Sales Invoice' entry to generate Credit Notes.",
+          ),
+        );
+        return;
+      }
+
+      frappe.confirm(
         __(
-          "Please select at least one 'Sales Invoice' entry to generate Credit Notes.",
+          "Are you sure you want to generate Credit Notes for {0} selected Sales Invoices?",
+          [selected_docs.length],
         ),
-      );
-      return;
-    }
-
-    frappe.confirm(
-      __(
-        "Are you sure you want to generate Credit Notes for {0} selected Sales Invoices?",
-        [selected_docs.length],
-      ),
-      () => {
-        frappe
-          .run_serially(
-            selected_docs.map((doc) => {
-              return () =>
-                frappe.call({
-                  method:
-                    "kenya_compliance_via_slade.kenya_compliance_via_slade.background_tasks.tasks.return_etims_credit_note",
-                  args: {
-                    name: doc.name,
-                    queue: true,
-                  },
-                });
-            }),
-          )
-          .then(() => {
-            frappe.show_alert({
-              message: __(
-                "Credit Notes process completed for selected invoices.",
-              ),
-              indicator: "green",
+        () => {
+          frappe
+            .run_serially(
+              selected_docs.map((doc) => {
+                return () =>
+                  frappe.call({
+                    method:
+                      "kenya_compliance_via_slade.kenya_compliance_via_slade.background_tasks.tasks.return_etims_credit_note",
+                    args: {
+                      name: doc.name,
+                      queue: true,
+                    },
+                  });
+              }),
+            )
+            .then(() => {
+              frappe.show_alert({
+                message: __(
+                  "Credit Notes process completed for selected invoices.",
+                ),
+                indicator: "green",
+              });
+              listview.refresh();
             });
-            listview.refresh();
-          });
-      },
-    );
-  });
+        },
+      );
+    },
+  );
+
+  const toggleGenerateCreditNotes = () => {
+    const hasSalesInvoice = listview
+      .get_checked_items()
+      .some((d) => d.type === "Sales Invoice");
+    $generateCreditNotes.toggle(hasSalesInvoice);
+  };
+
+  const _on_row_checked = listview.on_row_checked.bind(listview);
+  listview.on_row_checked = function (...args) {
+    _on_row_checked(...args);
+    toggleGenerateCreditNotes();
+  };
+  toggleGenerateCreditNotes();
 };
 
 function showSettingsModalAndExecute(settings) {
