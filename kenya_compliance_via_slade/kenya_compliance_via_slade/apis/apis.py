@@ -1580,7 +1580,7 @@ def check_invoice_submission_status(id: str, key: str) -> dict:
             return_ledgers = frappe.get_all(
                 "eTIMS Sales Ledger Entry",
                 filters={
-                    "sales_invoice": invoice.name,
+                    "sales_invoice": ["in", [invoice.name, doc.name]],
                     "etims_invoice": parent_ledger.name,
                 },
                 fields=[
