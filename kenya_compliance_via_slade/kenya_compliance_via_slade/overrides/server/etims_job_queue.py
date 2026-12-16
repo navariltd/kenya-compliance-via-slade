@@ -3,11 +3,14 @@ from __future__ import annotations
 from typing import Callable
 
 import frappe
-import frappe.defaults
 from csf_ke.etims.doctype.etims_job_queue.etims_job_queue import eTimsJobQueue
 from frappe.model.document import Document
 
-from ...apis.process_request import execute_remote_request, extract_metadata
+from ...apis.process_request import (
+    execute_remote_request,
+    extract_metadata,
+    resolve_company,
+)
 from ...doctype.doctype_names_mapping import SETTINGS_DOCTYPE_NAME
 from ...utils import (
     build_headers,
@@ -102,13 +105,10 @@ def process_job_request(
         return
 
     data = parse_request_data(request_data)
-    company_name, branch_id, doc_name = extract_metadata(data)
+    payload_company, branch_id, doc_name = extract_metadata(data)
 
-    company_name = (
-        company
-        or company_name
-        or frappe.defaults.get_user_default("Company")
-        or frappe.get_value("Company", {}, "name")
+    company_name = resolve_company(
+        company, payload_company, doctype, document_name or doc_name
     )
 
     headers = build_headers(company_name, branch_id, settings_name)

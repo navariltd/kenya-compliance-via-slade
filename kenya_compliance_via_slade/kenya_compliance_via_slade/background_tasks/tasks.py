@@ -131,17 +131,21 @@ def send_sales_invoices_information(settings_name: str = None) -> None:
             "sales_invoice": ["is", "set"],
             "creation": [">=", timeframe_ago],
         },
-        fields=["sales_invoice", "etims_id"],
+        fields=["sales_invoice", "etims_id", "etims_settings"],
     )
     if processed_unsent_to_etims:
+        from ..apis.remote_response_status_handlers import process_sales_sign
+
         for entry in processed_unsent_to_etims:
-            from ..apis.remote_response_status_handlers import process_sales_sign
+            if entry.etims_settings and entry.etims_settings != settings_name:
+                continue
 
             frappe.enqueue(
                 process_sales_sign,
                 document_name=entry.sales_invoice,
                 doctype="Sales Invoice",
                 invoice_slade_id=entry.etims_id,
+                settings_name=entry.etims_settings,
                 queue="long",
             )
 
