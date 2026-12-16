@@ -495,7 +495,45 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
             }
         )
 
+    payload["itemDetails"] = order_repeated_lines_largest_last(
+        payload["itemDetails"], name_key="product_name"
+    )
+
     return payload
+
+
+def order_repeated_lines_largest_last(
+    lines: list[dict], name_key: str, qty_key: str = "quantity"
+) -> list[dict]:
+    """Put the largest quantity last among the lines of each repeated item.
+
+    Temporary workaround for a Slade bug. When an item is on more than one
+    line at the same price, Slade links every credit note line for that item
+    to the invoice line that was sent last when the invoice was signed. It
+    caps each credit line at that invoice line's quantity. For example, a full
+    return of 1.2 + 1.0 against an invoice whose last line was 1.0 is signed
+    as 1.0 + 1.0, so 0.2 of the value is never credited.
+
+    With the largest quantity sent last, no credit line can be larger than
+    the line Slade links it to. Lines of other items keep their positions;
+    only a repeated item's own lines change places among themselves.
+    """
+    positions = defaultdict(list)
+    for index, line in enumerate(lines):
+        positions[line.get(name_key)].append(index)
+
+    ordered = list(lines)
+    for indexes in positions.values():
+        if len(indexes) < 2:
+            continue
+        group = sorted(
+            (lines[i] for i in indexes),
+            key=lambda line: abs(float(line.get(qty_key) or 0)),
+        )
+        for index, line in zip(indexes, group):
+            ordered[index] = line
+
+    return ordered
 
 
 def etims_qty_and_unit_price(qty: float, unit_price: float) -> tuple[float, float]:
@@ -2041,7 +2079,7 @@ def build_return_invoice_payload(
         if is_full_return and "total_gross_amount" in kra_invoice_data
         else return_total
     )
-    return prepare_return_invoice_payload(
+    payload = prepare_return_invoice_payload(
         document_name=invoice.name,
         reference_number=reference_number,
         amount=amount,
@@ -2052,6 +2090,10 @@ def build_return_invoice_payload(
         tax_field=tax_field,
         convertion_rate=convertion_rate,
     )
+    payload["items"] = order_repeated_lines_largest_last(
+        payload["items"], name_key="item_name"
+    )
+    return payload
 
 
 def prepare_return_invoice_payload(
