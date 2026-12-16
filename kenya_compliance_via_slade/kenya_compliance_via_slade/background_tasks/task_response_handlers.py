@@ -830,7 +830,14 @@ def fetch_etims_sales_invoices_on_success(
 
 
 def fetch_etims_credit_notes_on_success(response: dict, company: str, **kwargs) -> None:
-    data = response.get("results")
+    if not response:
+        return
+
+    if isinstance(response, dict) and "id" in response:
+        data = [response]
+    else:
+        data = response.get("results")
+
     if not data or not isinstance(data, list):
         return
 

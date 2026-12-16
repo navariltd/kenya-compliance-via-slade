@@ -614,6 +614,15 @@
         "parent": "VSCU Slade 360",
         "parentfield": "routes_table",
         "parenttype": "eTims Routes",
+        "url_path": "/api/sales/salescreditnotes/{id}/",
+        "url_path_function": "CreditNoteSearchReq"
+      },
+      {
+        "description": null,
+        "last_request_date": null,
+        "parent": "VSCU Slade 360",
+        "parentfield": "routes_table",
+        "parenttype": "eTims Routes",
         "url_path": "/api/etims/bulk_sign_sales_invoice/",
         "url_path_function": "BulkSalesInvoiceSaveReq"
       }

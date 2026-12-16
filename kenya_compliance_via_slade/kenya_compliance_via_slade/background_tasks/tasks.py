@@ -4,6 +4,7 @@ from typing import List
 
 import frappe
 import frappe.defaults
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
@@ -20,6 +21,7 @@ from ..doctype.doctype_names_mapping import (
 )
 from ..utils import LEGACY_AUTH_PROVIDER, get_max_submission_attempts
 from .task_response_handlers import (
+    fetch_etims_credit_notes_on_success,
     fetch_etims_sales_invoices_on_success,
     operation_types_search_on_success,
     process_etims_ledger_credit_note,
@@ -854,8 +856,12 @@ def fetch_etims_ledger_entry(
 ) -> None:
     ledger_entry = frappe.get_doc("eTIMS Sales Ledger Entry", name)
 
-    route_key = (
-        "CreditNoteSearchReq" if ledger_entry.type == "Credit Note" else "SaleSearchReq"
+    is_credit_note = ledger_entry.type == "Credit Note"
+    route_key = "CreditNoteSearchReq" if is_credit_note else "SaleSearchReq"
+    handler_function = (
+        fetch_etims_credit_notes_on_success
+        if is_credit_note
+        else fetch_etims_sales_invoices_on_success
     )
 
     request_data = {
@@ -868,7 +874,7 @@ def fetch_etims_ledger_entry(
         request_method="GET",
         doctype="eTIMS Sales Ledger Entry",
         document_name=ledger_entry.name,
-        handler_function=fetch_etims_sales_invoices_on_success,
+        handler_function=handler_function,
         company=ledger_entry.company,
         queue=queue,
     )
@@ -880,6 +886,11 @@ def return_etims_credit_note(
     queue: bool = True,
 ) -> None:
     ledger_entry = frappe.get_doc("eTIMS Sales Ledger Entry", name)
+
+    if ledger_entry.type != "Sales Invoice":
+        frappe.throw(
+            _("Credit Notes can only be generated from a Sales Invoice entry.")
+        )
 
     request_data = {
         "id": ledger_entry.etims_id,

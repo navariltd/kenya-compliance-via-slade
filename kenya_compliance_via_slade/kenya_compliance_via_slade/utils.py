@@ -433,6 +433,18 @@ def get_kes_conversion_rate(currency, company_currency, posting_date=None):
     )
 
 
+def format_posting_datetime_utc(posting_date, posting_time=None) -> str:
+    """ISO-8601 UTC timestamp (``...Z``) for a posting date/time in system time.
+
+    ERPNext posting times are in the site's time zone (e.g. Africa/Nairobi);
+    Slade reads the ``Z`` suffix as UTC, so the value must be converted first.
+    """
+    local_dt = datetime.combine(
+        getdate(posting_date), get_time(posting_time or "00:00:00")
+    ).replace(microsecond=0, tzinfo=ZoneInfo(get_system_timezone()))
+    return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     currency = invoice.currency
     company_currency = frappe.get_value("Company", invoice.company, "default_currency")
