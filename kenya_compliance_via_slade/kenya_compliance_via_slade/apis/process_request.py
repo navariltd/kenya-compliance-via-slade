@@ -47,11 +47,8 @@ def process_request(
         extracted_company, branch_id, doc_name = extract_metadata(data)
         document_name = document_name or doc_name
 
-        company_name = (
-            company
-            or extracted_company
-            or frappe.defaults.get_user_default("Company")
-            or frappe.get_value("Company", {}, "name")
+        company_name = resolve_company(
+            company, extracted_company, doctype, document_name
         )
 
         server_url = get_server_url(company_name, branch_id, settings_name)
@@ -129,16 +126,45 @@ def process_request(
         raise
 
 
+def resolve_company(
+    company: str | None,
+    payload_company: str | None,
+    doctype: str | None,
+    document_name: str | None,
+) -> str | None:
+    """Pick the company a remote call is made for.
+
+    Order: explicit ``company`` → company in the payload → ``company`` of the
+    reference document → the current user's default company → the first Company.
+    """
+    return (
+        company
+        or payload_company
+        or get_reference_company(doctype, document_name)
+        or frappe.defaults.get_user_default("Company")
+        or frappe.get_value("Company", {}, "name")
+    )
+
+
+def get_reference_company(doctype: str | None, document_name: str | None) -> str | None:
+    """Return the ``company`` of the reference document, if it has one."""
+    if not doctype or not document_name or doctype == SETTINGS_DOCTYPE_NAME:
+        return None
+
+    try:
+        if not frappe.get_meta(doctype).has_field("company"):
+            return None
+    except frappe.DoesNotExistError:
+        return None
+
+    return frappe.db.get_value(doctype, document_name, "company")
+
+
 def extract_metadata(data: dict) -> tuple:
     if isinstance(data, list) and data:
         first_entry = data[0]
 
-        company_name = (
-            first_entry.get("company")
-            or first_entry.get("company_name")
-            or frappe.defaults.get_user_default("Company")
-            or frappe.get_value("Company", {}, "name")
-        )
+        company_name = first_entry.get("company") or first_entry.get("company_name")
 
         branch_id = (
             first_entry.get("branch_id")
@@ -149,12 +175,7 @@ def extract_metadata(data: dict) -> tuple:
         document_name = first_entry.get("document_name", None)
 
     else:
-        company_name = (
-            data.pop("company", None)
-            or data.pop("company_name", None)
-            or frappe.defaults.get_user_default("Company")
-            or frappe.get_value("Company", {}, "name")
-        )
+        company_name = data.pop("company", None) or data.pop("company_name", None)
 
         branch_id = (
             data.pop("branch_id", None)
