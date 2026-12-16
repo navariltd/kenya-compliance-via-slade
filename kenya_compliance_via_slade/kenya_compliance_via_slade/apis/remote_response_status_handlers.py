@@ -471,6 +471,7 @@ def process_invoice_items(
             doctype=items_table_doctype,
             request_method=request_method,
             document_name=document_name,
+            company=invoice.company,
         )
 
     process_sales_transition(document_name, doctype, invoice_slade_id)
@@ -505,12 +506,17 @@ def process_sales_transition(
         request_method="PATCH",
         doctype=doctype,
         document_name=document_name,
+        company=invoice.company,
     )
 
 
 @frappe.whitelist()
 def process_sales_sign(
-    document_name: str, doctype: str, invoice_slade_id: str, queue: bool = True
+    document_name: str,
+    doctype: str,
+    invoice_slade_id: str,
+    queue: bool = True,
+    settings_name: str | None = None,
 ) -> None:
     from .process_request import process_request
 
@@ -529,6 +535,8 @@ def process_sales_sign(
         doctype=doctype,
         document_name=document_name,
         queue=queue,
+        settings_name=settings_name,
+        company=invoice.company,
     )
 
 
@@ -580,7 +588,9 @@ def verify_and_fix_invoice_info(
 
     elif not data.get("scu_data"):
         if doc.etims_id:
-            process_sales_sign(document_name, doctype, doc.etims_id)
+            process_sales_sign(
+                document_name, doctype, doc.etims_id, settings_name=settings_name
+            )
             return
 
     invoice_data = (

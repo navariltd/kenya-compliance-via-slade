@@ -26,6 +26,8 @@ from ..doctype.doctype_names_mapping import (
 from ..utils import (
     get_company_from_setup_mapping,
     get_link_value,
+    order_repeated_lines_largest_last,
+    sync_credit_note_ledger,
     update_sales_invoice_etims_details,
 )
 
@@ -1128,6 +1130,10 @@ def process_single_etims_entry(
 
     frappe.db.commit()
 
+    if is_cn:
+        sync_credit_note_ledger(sales_ledger_name)
+        return
+
     sales_invoice = frappe.db.get_value(
         "eTIMS Sales Ledger Entry", sales_ledger_name, "sales_invoice"
     )
@@ -1160,7 +1166,7 @@ def process_etims_ledger_credit_note(
         "document_name": document_name,
         "invoice_reference": doc.reference_number,
         "refund_reason": "13",
-        "items": items,
+        "items": order_repeated_lines_largest_last(items, name_key="item_name"),
     }
 
     process_request(

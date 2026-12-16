@@ -77,6 +77,7 @@ frappe.ui.form.on("eTIMS Sales Ledger Entry", {
                 queue: false,
                 doctype: "Sales Invoice",
                 invoice_slade_id: frm.doc.etims_id,
+                settings_name: frm.doc.etims_settings || null,
               },
               freeze: true,
               freeze_message: __("Signing eTIMS Invoice..."),

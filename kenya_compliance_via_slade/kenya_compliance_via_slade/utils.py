@@ -50,7 +50,6 @@ from .doctype.doctype_names_mapping import (
 from .logger import etims_logger
 
 LEGACY_AUTH_PROVIDER = "Legacy"
-WALKIN_CUSTOMER_FIELD = "custom_is_walkin"
 
 
 def is_valid_kra_pin(pin: str) -> bool:
@@ -434,6 +433,7 @@ def get_kes_conversion_rate(currency, company_currency, posting_date=None):
     )
 
 
+<<<<<<< HEAD
 def is_walkin_customer(customer: str | None) -> bool:
     """Return True if the Customer is flagged as walk-in.
 
@@ -465,6 +465,8 @@ def format_posting_datetime_utc(posting_date, posting_time=None) -> str:
     return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+=======
+>>>>>>> 9c75fa4 (fix: remove walk-in customer check and always flag invoices as walk-in)
 def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
     currency = invoice.currency
     company_currency = frappe.get_value("Company", invoice.company, "default_currency")
@@ -492,21 +494,17 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
         invoice.posting_date, invoice.posting_time
     )
 
-    is_walkin = is_walkin_customer(invoice.customer)
-    if is_walkin:
-        customer_pin = invoice.tax_id or None
-    else:
-        customer_pin = (
-            invoice.tax_id
-            or frappe.get_value("Customer", invoice.customer, "tax_id")
-            or None
-        )
+    customer_pin = (
+        invoice.tax_id
+        or frappe.get_value("Customer", invoice.customer, "tax_id")
+        or None
+    )
 
     payload = {
         "document_name": invoice.name,
         "reference_number": reference_number,
         "sales_type": "credit",
-        "is_walkin_customer": is_walkin,
+        "is_walkin_customer": True,
         "customer_pin": customer_pin,
         "partner_name": frappe.get_value("Customer", invoice.customer, "customer_name")
         or None,
@@ -526,20 +524,74 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
         qty = abs(item.get("qty") or 0)
         base_net_rate = round(item.get(rate_field) or 0, 4)
 
-        unit_tax = tax_amount / qty
+        unit_tax = tax_amount / qty if qty else 0
         total_unit_price = (base_net_rate + unit_tax) * convertion_rate
+        sent_qty, unit_price = etims_qty_and_unit_price(qty, total_unit_price)
 
         payload["itemDetails"].append(
             {
                 "product_name": item.item_code,
-                "unit_price": round(total_unit_price, 4),
-                "quantity": round(qty, 2),
+                "unit_price": unit_price,
+                "quantity": sent_qty,
                 "uom": item.uom or "Pcs",
                 "tax_code": tax_code,
             }
         )
 
+    payload["itemDetails"] = order_repeated_lines_largest_last(
+        payload["itemDetails"], name_key="product_name"
+    )
+
     return payload
+
+
+def order_repeated_lines_largest_last(
+    lines: list[dict], name_key: str, qty_key: str = "quantity"
+) -> list[dict]:
+    """Put the largest quantity last among the lines of each repeated item.
+
+    Temporary workaround for a Slade bug. When an item is on more than one
+    line at the same price, Slade links every credit note line for that item
+    to the invoice line that was sent last when the invoice was signed. It
+    caps each credit line at that invoice line's quantity. For example, a full
+    return of 1.2 + 1.0 against an invoice whose last line was 1.0 is signed
+    as 1.0 + 1.0, so 0.2 of the value is never credited.
+
+    With the largest quantity sent last, no credit line can be larger than
+    the line Slade links it to. Lines of other items keep their positions;
+    only a repeated item's own lines change places among themselves.
+    """
+    positions = defaultdict(list)
+    for index, line in enumerate(lines):
+        positions[line.get(name_key)].append(index)
+
+    ordered = list(lines)
+    for indexes in positions.values():
+        if len(indexes) < 2:
+            continue
+        group = sorted(
+            (lines[i] for i in indexes),
+            key=lambda line: abs(float(line.get(qty_key) or 0)),
+        )
+        for index, line in zip(indexes, group):
+            ordered[index] = line
+
+    return ordered
+
+
+def etims_qty_and_unit_price(qty: float, unit_price: float) -> tuple[float, float]:
+    """Return the (quantity, unit price) pair to send to eTIMS for one line."""
+    qty = abs(qty or 0)
+    sent_qty = round(qty, 2)
+
+    if sent_qty == qty:
+        return sent_qty, round(unit_price, 4)
+
+    line_total = qty * unit_price
+    if not sent_qty:
+        sent_qty = 1
+
+    return sent_qty, round(line_total / sent_qty, 4)
 
 
 def build_bulk_invoice_payload(
@@ -2070,7 +2122,7 @@ def build_return_invoice_payload(
         if is_full_return and "total_gross_amount" in kra_invoice_data
         else return_total
     )
-    return prepare_return_invoice_payload(
+    payload = prepare_return_invoice_payload(
         document_name=invoice.name,
         reference_number=reference_number,
         amount=amount,
@@ -2081,6 +2133,10 @@ def build_return_invoice_payload(
         tax_field=tax_field,
         convertion_rate=convertion_rate,
     )
+    payload["items"] = order_repeated_lines_largest_last(
+        payload["items"], name_key="item_name"
+    )
+    return payload
 
 
 def prepare_return_invoice_payload(
@@ -2110,11 +2166,14 @@ def prepare_return_invoice_payload(
             tax_total = item.get(tax_field) or 0
             tax_amount = abs(tax_total / qty) if qty else 0
             base_amount = round(abs(item.get(rate_field)) or 0, 4) + tax_amount
+            sent_qty, unit_amount = etims_qty_and_unit_price(
+                qty, base_amount * convertion_rate
+            )
             items.append(
                 {
                     "item_name": item.item_code,
-                    "quantity": round(qty, 2),
-                    "amount": round(base_amount * convertion_rate, 4),
+                    "quantity": sent_qty,
+                    "amount": unit_amount,
                 }
             )
 
@@ -2172,12 +2231,13 @@ def prepare_credit_note_payload(
             tax_total = item.get(tax_field) or 0
             tax_amount = abs(tax_total / qty) if qty else 0
             base_amount = round(abs(item.get(rate_field)) or 0, 4) + tax_amount
+            sent_qty, unit_amount = etims_qty_and_unit_price(qty, base_amount)
 
             items.append(
                 {
                     "item_name": item.item_code,
-                    "quantity": round(qty, 2),
-                    "amount": round(base_amount, 4),
+                    "quantity": sent_qty,
+                    "amount": unit_amount,
                 }
             )
 
@@ -2324,6 +2384,9 @@ def update_sales_invoice_etims_details(name: str) -> None:
     )
     invoice_names = [sales_invoice.name] + [d.name for d in return_invoices]
 
+    if sales_invoice.is_return and sales_invoice.return_against:
+        invoice_names.append(sales_invoice.return_against)
+
     Ledger = DocType("eTIMS Sales Ledger Entry")
 
     query = (
@@ -2333,6 +2396,7 @@ def update_sales_invoice_etims_details(name: str) -> None:
             Ledger.etims_id,
             Ledger.etims_qr_code_url,
             Ledger.type,
+            Ledger.reference_number,
             Ledger.is_signed,
             Ledger.total_gross_amount,
             Ledger.invoice_date,
@@ -2347,6 +2411,13 @@ def update_sales_invoice_etims_details(name: str) -> None:
 
     ledgers = query.run(as_dict=True)
 
+    if sales_invoice.is_return:
+        ledgers = [l for l in ledgers if l.type == "Credit Note"]
+    else:
+        invoice_ledgers = [l for l in ledgers if l.type == "Sales Invoice"]
+        if invoice_ledgers:
+            ledgers = invoice_ledgers
+
     updates = {
         "etims_qr_code_url": None,
         "etims_id": None,
@@ -2355,6 +2426,7 @@ def update_sales_invoice_etims_details(name: str) -> None:
         "etims_qr_image": None,
     }
 
+    chosen_ledger = None
     if ledgers:
         updates["sent_to_etims"] = 1
 
@@ -2386,18 +2458,12 @@ def update_sales_invoice_etims_details(name: str) -> None:
                         matched_by_amount = entry
                         break
 
-                if matched_by_amount:
-                    chosen_ledger = matched_by_amount
-                else:
-                    signed_cn = [l for l in cn_ledgers if l.is_signed]
-                    if signed_cn:
-                        chosen_ledger = sorted(
-                            signed_cn, key=lambda x: x.creation, reverse=True
-                        )[0]
-                    else:
-                        chosen_ledger = sorted(
-                            cn_ledgers, key=lambda x: x.creation, reverse=True
-                        )[0]
+                matched_by_reference = next(
+                    (l for l in cn_ledgers if l.reference_number == sales_invoice.name),
+                    None,
+                )
+
+                chosen_ledger = matched_by_reference or matched_by_amount
             else:
                 signed_ledgers = [l for l in ledgers if l.is_signed]
                 if signed_ledgers:
@@ -2419,12 +2485,15 @@ def update_sales_invoice_etims_details(name: str) -> None:
                     0
                 ]
 
-        updates.update(
-            {
-                "etims_qr_code_url": chosen_ledger.etims_qr_code_url,
-                "etims_id": chosen_ledger.etims_id,
-            }
-        )
+        if chosen_ledger:
+            updates.update(
+                {
+                    "etims_qr_code_url": chosen_ledger.etims_qr_code_url,
+                    "etims_id": chosen_ledger.etims_id,
+                }
+            )
+        else:
+            updates["sent_to_etims"] = 0
 
     if enable_verification_redirect:
         if not updates["etims_verification_url"]:
@@ -2443,6 +2512,83 @@ def update_sales_invoice_etims_details(name: str) -> None:
             )
 
     sales_invoice.db_set(updates, update_modified=False)
+
+
+def find_return_for_credit_note_ledger(
+    ledger: dict, original: str | None = None
+) -> str | None:
+    """The submitted ERPNext return that a credit note ledger entry belongs to."""
+    filters = {"is_return": 1, "docstatus": 1}
+    if original:
+        filters["return_against"] = original
+
+    if ledger.get("reference_number"):
+        name = frappe.db.get_value(
+            "Sales Invoice", {**filters, "name": ledger.get("reference_number")}
+        )
+        if name:
+            return name
+
+    if ledger.get("etims_id"):
+        return frappe.db.get_value(
+            "Sales Invoice", {**filters, "etims_id": ledger.get("etims_id")}
+        )
+
+    return None
+
+
+def link_credit_note_ledger(ledger_name: str) -> str | None:
+    """Point a credit note ledger's ``sales_invoice`` at its return."""
+    ledger = frappe.db.get_value(
+        "eTIMS Sales Ledger Entry",
+        ledger_name,
+        ["type", "reference_number", "etims_id", "etims_invoice", "sales_invoice"],
+        as_dict=True,
+    )
+    if not ledger:
+        return None
+    if ledger.type != "Credit Note":
+        return ledger.sales_invoice
+
+    original = None
+    if ledger.etims_invoice:
+        original = frappe.db.get_value(
+            "eTIMS Sales Ledger Entry", ledger.etims_invoice, "sales_invoice"
+        )
+
+    target = (
+        find_return_for_credit_note_ledger(ledger, original)
+        or original
+        or ledger.sales_invoice
+    )
+    if target != ledger.sales_invoice:
+        frappe.db.set_value(
+            "eTIMS Sales Ledger Entry",
+            ledger_name,
+            "sales_invoice",
+            target,
+            update_modified=False,
+        )
+    return target
+
+
+def sync_credit_note_ledger(ledger_name: str) -> None:
+    """Refresh the original and its returns from a credit note ledger, then link it."""
+    target = link_credit_note_ledger(ledger_name)
+    if not target:
+        return
+
+    original = frappe.db.get_value("Sales Invoice", target, "return_against") or target
+    update_sales_invoice_etims_details(original)
+
+    for return_invoice in frappe.get_all(
+        "Sales Invoice",
+        filters={"return_against": original, "is_return": 1, "docstatus": 1},
+        pluck="name",
+    ):
+        update_sales_invoice_etims_details(return_invoice)
+
+    link_credit_note_ledger(ledger_name)
 
 
 def generate_and_attach_qr_code(url: str, docname: str, doctype: str) -> str:
