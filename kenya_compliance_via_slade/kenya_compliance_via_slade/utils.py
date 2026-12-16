@@ -481,20 +481,36 @@ def build_invoice_payload(invoice: Document, settings_name: str) -> dict:
         qty = abs(item.get("qty") or 0)
         base_net_rate = round(item.get(rate_field) or 0, 4)
 
-        unit_tax = tax_amount / qty
+        unit_tax = tax_amount / qty if qty else 0
         total_unit_price = (base_net_rate + unit_tax) * convertion_rate
+        sent_qty, unit_price = etims_qty_and_unit_price(qty, total_unit_price)
 
         payload["itemDetails"].append(
             {
                 "product_name": item.item_code,
-                "unit_price": round(total_unit_price, 4),
-                "quantity": round(qty, 2),
+                "unit_price": unit_price,
+                "quantity": sent_qty,
                 "uom": item.uom or "Pcs",
                 "tax_code": tax_code,
             }
         )
 
     return payload
+
+
+def etims_qty_and_unit_price(qty: float, unit_price: float) -> tuple[float, float]:
+    """Return the (quantity, unit price) pair to send to eTIMS for one line."""
+    qty = abs(qty or 0)
+    sent_qty = round(qty, 2)
+
+    if sent_qty == qty:
+        return sent_qty, round(unit_price, 4)
+
+    line_total = qty * unit_price
+    if not sent_qty:
+        sent_qty = 1
+
+    return sent_qty, round(line_total / sent_qty, 4)
 
 
 def build_bulk_invoice_payload(
@@ -2065,11 +2081,14 @@ def prepare_return_invoice_payload(
             tax_total = item.get(tax_field) or 0
             tax_amount = abs(tax_total / qty) if qty else 0
             base_amount = round(abs(item.get(rate_field)) or 0, 4) + tax_amount
+            sent_qty, unit_amount = etims_qty_and_unit_price(
+                qty, base_amount * convertion_rate
+            )
             items.append(
                 {
                     "item_name": item.item_code,
-                    "quantity": round(qty, 2),
-                    "amount": round(base_amount * convertion_rate, 4),
+                    "quantity": sent_qty,
+                    "amount": unit_amount,
                 }
             )
 
@@ -2127,12 +2146,13 @@ def prepare_credit_note_payload(
             tax_total = item.get(tax_field) or 0
             tax_amount = abs(tax_total / qty) if qty else 0
             base_amount = round(abs(item.get(rate_field)) or 0, 4) + tax_amount
+            sent_qty, unit_amount = etims_qty_and_unit_price(qty, base_amount)
 
             items.append(
                 {
                     "item_name": item.item_code,
-                    "quantity": round(qty, 2),
-                    "amount": round(base_amount, 4),
+                    "quantity": sent_qty,
+                    "amount": unit_amount,
                 }
             )
 
