@@ -12,3 +12,4 @@ kenya_compliance_via_slade.kenya_compliance_via_slade.patches.set_legacy_auth_pr
 kenya_compliance_via_slade.kenya_compliance_via_slade.patches.remove_legacy_sidebars # 20/10/2026
 kenya_compliance_via_slade.kenya_compliance_via_slade.patches.restore_company_setup_mapping_settings # 01/12/2026
 kenya_compliance_via_slade.kenya_compliance_via_slade.patches.backfill_return_invoice_etims_details # 15/12/2026 credit note links
+kenya_compliance_via_slade.kenya_compliance_via_slade.patches.delete_per_settings_scheduled_jobs # 18/12/2026
