@@ -2381,10 +2381,9 @@ def update_sales_invoice_etims_details(name: str) -> None:
             Ledger.creation,
         )
         .where(Ledger.company == sales_invoice.company)
-        .where(
-            (Ledger.sales_invoice.isin(invoice_names))
-            | (Ledger.etims_invoice.isin(invoice_names))
-        )
+        # Only the indexed sales_invoice link: etims_invoice holds ledger names,
+        # never invoice names, and an OR on it made every call scan the table.
+        .where(Ledger.sales_invoice.isin(invoice_names))
     )
 
     ledgers = query.run(as_dict=True)
@@ -2474,19 +2473,22 @@ def update_sales_invoice_etims_details(name: str) -> None:
             updates["sent_to_etims"] = 0
 
     if enable_verification_redirect:
-        if not updates["etims_verification_url"]:
-            updates["etims_verification_url"] = build_verification_url(sales_invoice)
-
-        if not updates["etims_qr_image"] and updates["etims_verification_url"]:
-            updates["etims_qr_image"] = generate_and_attach_qr_code(
-                updates["etims_verification_url"],
-                sales_invoice.name,
-                sales_invoice.doctype,
-            )
+        updates["etims_verification_url"] = build_verification_url(sales_invoice)
+        qr_source = updates["etims_verification_url"]
+        qr_unchanged = sales_invoice.etims_verification_url == qr_source
     else:
-        if not updates["etims_qr_image"] and updates["etims_qr_code_url"]:
+        qr_source = updates["etims_qr_code_url"]
+        qr_unchanged = (
+            sales_invoice.etims_qr_code_url == qr_source
+            and not sales_invoice.etims_verification_url
+        )
+
+    if qr_source:
+        if sales_invoice.etims_qr_image and qr_unchanged:
+            updates["etims_qr_image"] = sales_invoice.etims_qr_image
+        else:
             updates["etims_qr_image"] = generate_and_attach_qr_code(
-                updates["etims_qr_code_url"], sales_invoice.name, sales_invoice.doctype
+                qr_source, sales_invoice.name, sales_invoice.doctype
             )
 
     sales_invoice.db_set(updates, update_modified=False)
@@ -2495,7 +2497,12 @@ def update_sales_invoice_etims_details(name: str) -> None:
 def find_return_for_credit_note_ledger(
     ledger: dict, original: str | None = None
 ) -> str | None:
-    """The submitted ERPNext return that a credit note ledger entry belongs to."""
+    """The submitted ERPNext return that a credit note ledger entry belongs to.
+
+    Matched on ``reference_number`` (the return's name), else on the return's
+    ``etims_id``. ``Sales Invoice.etims_id`` has no index, so that second match
+    only runs within the original's returns (indexed ``return_against``).
+    """
     filters = {"is_return": 1, "docstatus": 1}
     if original:
         filters["return_against"] = original
@@ -2507,7 +2514,7 @@ def find_return_for_credit_note_ledger(
         if name:
             return name
 
-    if ledger.get("etims_id"):
+    if original and ledger.get("etims_id"):
         return frappe.db.get_value(
             "Sales Invoice", {**filters, "etims_id": ledger.get("etims_id")}
         )
